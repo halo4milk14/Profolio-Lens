@@ -6,7 +6,7 @@ import {
   Download, RotateCw, Sprout
 } from 'lucide-react';
 import type { View, Transaction, Holding, PortfolioStats, ColumnMapping } from './types';
-import { parseCSV, parseRawCryptoComCSV, isRawCryptoComCSV } from './utils/csvParser';
+import { parseCSV, parseRawCryptoComCSV, isRawCryptoComCSV, detectColumns } from './utils/csvParser';
 import { calculatePortfolio } from './utils/portfolioCalculator';
 import { refreshPrices } from './utils/priceService';
 import { generateInsights } from './utils/insights';
@@ -52,6 +52,28 @@ const NAV_ITEMS: { view: View; label: string; icon: React.ElementType }[] = [
   { view: 'export', label: 'Export', icon: Download },
 ];
 
+// ─── Profile System ───
+// Each profile keeps its own dataset in localStorage. The 'default' profile
+// uses the legacy storage key; additional profiles are namespaced. A profile
+// with `seedAsset` loads a bundled CSV through the app's normal parser the
+// first time it's activated.
+interface Profile {
+  id: string;
+  label: string;
+  badge?: string;
+  seedAsset?: string; // repo-relative path under public/
+}
+
+const PROFILES: Profile[] = [
+  { id: 'default', label: 'Main' },
+  { id: 'beta', label: 'Beta', badge: 'test', seedAsset: 'profiles/beta-transactions.csv' },
+];
+
+const CURRENT_PROFILE_KEY = 'portfolio-lens-current-profile';
+
+const profileStorageKey = (profileId: string): string =>
+  profileId === 'default' ? 'portfolio-lens-data' : `portfolio-lens-data:${profileId}`;
+
 function App() {
   const [currentView, setCurrentView] = useState<View>('import');
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -65,40 +87,114 @@ function App() {
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
   const [priceFlash, setPriceFlash] = useState<'up' | 'down' | null>(null);
   const [journal, setJournal] = useState<Record<string, JournalEntry>>({});
+  const [currentProfileId, setCurrentProfileId] = useState<string>(() => {
+    const saved = localStorage.getItem(CURRENT_PROFILE_KEY);
+    return saved && PROFILES.some(p => p.id === saved) ? saved : 'default';
+  });
 
   const autoRefreshRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  // Tracks which profile the in-memory transactions belong to. Prevents the
+  // autosave effect from writing one profile's data into another's storage
+  // while a profile switch is in flight.
+  const loadedProfileRef = useRef<string | null>(null);
 
-  // Load from localStorage on mount
-  useEffect(() => {
-    const saved = localStorage.getItem('portfolio-lens-data');
-    if (saved) {
-      try {
-        const parsed = JSON.parse(saved);
-        const txs = parsed.transactions.map((t: any) => ({
+  // Load a profile's saved data from localStorage; returns null if none.
+  const readSavedProfile = (profileId: string) => {
+    const saved = localStorage.getItem(profileStorageKey(profileId));
+    if (!saved) return null;
+    try {
+      const parsed = JSON.parse(saved);
+      return {
+        transactions: parsed.transactions.map((t: any) => ({
           ...t,
           date: new Date(t.date),
           firstBuyDate: t.firstBuyDate ? new Date(t.firstBuyDate) : null,
           lastTransactionDate: t.lastTransactionDate ? new Date(t.lastTransactionDate) : null,
-        }));
-        setTransactions(txs);
-        setCurrentPrices(parsed.currentPrices || {});
-        if (parsed.journal) setJournal(parsed.journal);
-      } catch (e) {
-        console.error('Failed to load saved data:', e);
-      }
+        })),
+        currentPrices: parsed.currentPrices || {},
+        journal: parsed.journal || {},
+      };
+    } catch (e) {
+      console.error('Failed to load saved data:', e);
+      return null;
     }
-  }, []);
+  };
 
-  // Save to localStorage when data changes
+  // Load (or seed) the active profile whenever it changes.
   useEffect(() => {
-    if (transactions.length > 0) {
-      localStorage.setItem('portfolio-lens-data', JSON.stringify({
+    let cancelled = false;
+    const profile = PROFILES.find(p => p.id === currentProfileId);
+    const storageKey = profileStorageKey(currentProfileId);
+
+    const applyData = (data: { transactions: Transaction[]; currentPrices: Record<string, number>; journal: Record<string, JournalEntry> }) => {
+      setTransactions(data.transactions);
+      setCurrentPrices(data.currentPrices);
+      setJournal(data.journal);
+      loadedProfileRef.current = currentProfileId;
+    };
+
+    const load = async () => {
+      const saved = readSavedProfile(currentProfileId);
+      if (saved) {
+        applyData(saved);
+        return;
+      }
+
+      // No saved data yet — seed from the bundled CSV if this profile has one
+      if (profile?.seedAsset) {
+        try {
+          setIsLoading(true);
+          const res = await fetch(`${import.meta.env.BASE_URL}${profile.seedAsset}`);
+          if (!res.ok) throw new Error(`Could not load seed data (HTTP ${res.status})`);
+          const csvText = await res.text();
+          const firstLine = csvText.split('\n')[0];
+          const headers = firstLine.split(',').map(h => h.trim().replace(/^"|"$/g, ''));
+          const mapping = detectColumns(headers);
+          const { transactions: txs, errors } = parseCSV(csvText, mapping);
+          if (errors.length > 0) console.warn('Seed parse warnings:', errors);
+          if (cancelled) return;
+
+          const tickers = [...new Set(txs.map(t => t.ticker))];
+          const prices = await refreshPrices(tickers, false);
+          if (cancelled) return;
+
+          const data = { transactions: txs, currentPrices: prices, journal: {} };
+          applyData(data);
+          localStorage.setItem(storageKey, JSON.stringify(data));
+        } catch (err) {
+          if (!cancelled) {
+            setError(err instanceof Error ? err.message : 'Failed to load profile data');
+          }
+        } finally {
+          if (!cancelled) setIsLoading(false);
+        }
+        return;
+      }
+
+      // No saved data, no seed — start empty
+      setTransactions([]);
+      setCurrentPrices({});
+      setJournal({});
+      loadedProfileRef.current = currentProfileId;
+    };
+
+    load();
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentProfileId]);
+
+  // Save to localStorage when data changes (under the active profile's key).
+  // Skips writes while a profile switch is still loading its data.
+  useEffect(() => {
+    if (transactions.length > 0 && loadedProfileRef.current === currentProfileId) {
+      localStorage.setItem(profileStorageKey(currentProfileId), JSON.stringify({
         transactions,
         currentPrices,
         journal,
       }));
+      localStorage.setItem(CURRENT_PROFILE_KEY, currentProfileId);
     }
-  }, [transactions, currentPrices, journal]);
+  }, [transactions, currentPrices, journal, currentProfileId]);
 
   // Recalculate portfolio when transactions or prices change
   useEffect(() => {
@@ -106,10 +202,37 @@ function App() {
       const { holdings: h, stats: s } = calculatePortfolio(transactions, currentPrices);
       setHoldings(h);
       setStats(s);
+    } else {
+      setHoldings([]);
+      setStats(null);
     }
   }, [transactions, currentPrices]);
 
   // Auto-refresh prices every 60 seconds
+  const handleRefreshPrices = useCallback(async () => {
+    if (holdings.length === 0) return;
+    setIsLoading(true);
+    
+    const tickers = holdings.map(h => h.ticker);
+    const prices = await refreshPrices(tickers, false);
+    
+    // Detect overall portfolio value change for flash effect
+    if (stats) {
+      let newValue = 0;
+      for (const h of holdings) {
+        newValue += h.quantity * (prices[h.ticker] || h.currentPrice);
+      }
+      if (newValue > stats.totalValue) setPriceFlash('up');
+      else if (newValue < stats.totalValue) setPriceFlash('down');
+      
+      setTimeout(() => setPriceFlash(null), 2000);
+    }
+    
+    setCurrentPrices(prices);
+    setLastRefresh(new Date());
+    setIsLoading(false);
+  }, [holdings, stats]);
+
   useEffect(() => {
     if (holdings.length > 0) {
       autoRefreshRef.current = setInterval(() => {
@@ -178,30 +301,6 @@ function App() {
       setIsLoading(false);
     }
   }, []);
-
-  const handleRefreshPrices = useCallback(async () => {
-    if (holdings.length === 0) return;
-    setIsLoading(true);
-    
-    const tickers = holdings.map(h => h.ticker);
-    const prices = await refreshPrices(tickers, false);
-    
-    // Detect overall portfolio value change for flash effect
-    if (stats) {
-      let newValue = 0;
-      for (const h of holdings) {
-        newValue += h.quantity * (prices[h.ticker] || h.currentPrice);
-      }
-      if (newValue > stats.totalValue) setPriceFlash('up');
-      else if (newValue < stats.totalValue) setPriceFlash('down');
-      
-      setTimeout(() => setPriceFlash(null), 2000);
-    }
-    
-    setCurrentPrices(prices);
-    setLastRefresh(new Date());
-    setIsLoading(false);
-  }, [holdings, stats]);
 
   const handleUpdateTransaction = useCallback((id: string, updates: Partial<Transaction>) => {
     setTransactions(prev => prev.map(t => t.id === id ? { ...t, ...updates } : t));
@@ -345,6 +444,30 @@ function App() {
             <h2 className="text-lg font-semibold text-white">
               {NAV_ITEMS.find(n => n.view === currentView)?.label}
             </h2>
+            <div className="flex items-center gap-0.5 bg-lens-card border border-lens-border rounded-lg p-0.5" title="Switch profile">
+              {PROFILES.map(p => {
+                const isActive = p.id === currentProfileId;
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => setCurrentProfileId(p.id)}
+                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-all duration-200 flex items-center gap-1
+                      ${isActive
+                        ? 'bg-lens-accent/15 text-lens-accent'
+                        : 'text-lens-muted hover:text-lens-text hover:bg-lens-border/50'}`}
+                  >
+                    {p.label}
+                    {p.badge && (
+                      <span className={`text-[9px] px-1 rounded uppercase tracking-wide ${
+                        isActive ? 'bg-lens-accent/25 text-lens-accent' : 'bg-lens-border/60 text-lens-muted'
+                      }`}>
+                        {p.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
             {stats && (
               <span className="text-sm text-lens-muted hidden sm:inline">
                 {stats.assetCount} assets · {stats.transactionCount} transactions
