@@ -2,7 +2,8 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
 // https://vite.dev/config/
-export default defineConfig({
+// GitHub Pages serves the built app under /Profolio-Lens/; local dev runs at root.
+export default defineConfig(({ command }) => ({
   plugins: [react()],
-  base: '/Profolio-Lens/',
-})
+  base: command === 'build' ? '/Profolio-Lens/' : '/',
+}))
