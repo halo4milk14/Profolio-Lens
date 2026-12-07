@@ -10,7 +10,7 @@ interface Props {
   hasData: boolean;
 }
 
-const PRELOADED_CSV_URL = '/crypto_transactions_converted.csv';
+const PRELOADED_CSV_URL = `${import.meta.env.BASE_URL}crypto_transactions_converted.csv`;
 
 const PRELOADED_MAPPING: ColumnMapping = {
   date: 'date',
