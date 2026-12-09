@@ -173,10 +173,13 @@ export default function ChartsView({ holdings, stats, transactions, currentPrice
   }, [filteredSeries]);
 
   // Allocation data
+  // NOTE: do not add a `percent` field to these entries — Recharts merges the
+  // entry into the Pie label callback props, and a payload `percent` shadows
+  // the computed fraction (produces 2000%-style labels and broken layout).
   const allocationData = useMemo(() => {
     return holdings
       .filter(h => h.currentValue > 0)
-      .map(h => ({ name: h.ticker, value: h.currentValue, percent: h.allocationPercent }))
+      .map(h => ({ name: h.ticker, value: h.currentValue }))
       .sort((a, b) => b.value - a.value);
   }, [holdings]);
 
@@ -460,12 +463,14 @@ export default function ChartsView({ holdings, stats, transactions, currentPrice
                       data={allocationData}
                       cx="50%"
                       cy="50%"
-                      innerRadius={80}
-                      outerRadius={120}
+                      innerRadius={70}
+                      outerRadius={105}
                       paddingAngle={2}
                       dataKey="value"
                       nameKey="name"
-                      label={({ name, percent }: any) => `${name} ${(percent * 100).toFixed(1)}%`}
+                      label={({ name, percent, index }: any) =>
+                        index < 6 && percent >= 0.02 ? `${name} ${(percent * 100).toFixed(1)}%` : null
+                      }
                       labelLine={{ stroke: '#4b5563' }}
                     >
                       {allocationData.map((_, i) => (
@@ -506,7 +511,9 @@ export default function ChartsView({ holdings, stats, transactions, currentPrice
                       outerRadius={120}
                       dataKey="value"
                       nameKey="name"
-                      label={({ name, value }: any) => `${name}: ${value}`}
+                      label={({ name, value, percent }: any) =>
+                        percent >= 0.02 ? `${name}: ${value}` : null
+                      }
                     >
                       {txTypeData.map((_, i) => (
                         <Cell key={i} fill={COLORS[i % COLORS.length]} stroke="transparent" />
