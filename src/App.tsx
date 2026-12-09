@@ -3,7 +3,7 @@ import {
   Upload, LayoutDashboard, Coins, List, BarChart3, Eye, 
   TrendingUp, Sparkles, Menu, X, ChevronRight,
   AlertTriangle, Activity, Scale, GitGraph, Receipt, BookOpen,
-  Download, RotateCw, Sprout
+  Download, RotateCw, Sprout, Compass
 } from 'lucide-react';
 import type { View, Transaction, Holding, PortfolioStats, ColumnMapping } from './types';
 import { parseCSV, parseRawCryptoComCSV, isRawCryptoComCSV, detectColumns } from './utils/csvParser';
@@ -20,6 +20,7 @@ import type { JournalEntry } from './types/index';
 // Components
 import CSVImport from './components/CSVImport';
 import Dashboard from './components/Dashboard';
+import InvestorProfilePanel from './components/InvestorProfilePanel';
 import HoldingsTable from './components/HoldingsTable';
 import TransactionsTable from './components/TransactionsTable';
 import ChartsView from './components/ChartsView';
@@ -37,6 +38,7 @@ import StakingDashboard from './components/StakingDashboard';
 const NAV_ITEMS: { view: View; label: string; icon: React.ElementType }[] = [
   { view: 'import', label: 'Import Data', icon: Upload },
   { view: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { view: 'profile', label: 'Investor Profile', icon: Compass },
   { view: 'holdings', label: 'Holdings', icon: Coins },
   { view: 'transactions', label: 'Transactions', icon: List },
   { view: 'charts', label: 'Charts', icon: BarChart3 },
@@ -526,6 +528,10 @@ function App() {
           
           {currentView === 'dashboard' && stats && (
             <Dashboard stats={stats} holdings={holdings} transactions={transactions} onAddTransaction={handleAddTransaction} />
+          )}
+
+          {currentView === 'profile' && (
+            <InvestorProfilePanel />
           )}
           
           {currentView === 'holdings' && (

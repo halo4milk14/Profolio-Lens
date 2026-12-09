@@ -106,6 +106,7 @@ export interface LensData {
 export type View = 
   | 'import' 
   | 'dashboard' 
+  | 'profile'
   | 'holdings' 
   | 'transactions' 
   | 'charts' 
